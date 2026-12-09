@@ -109,19 +109,26 @@ const SHORT = g => g.replace("straight tension saddle", "straight").replace("str
 
 function draw() {
   const traces = [], shown = new Set();
-  // the schematic: every computed curve at its schematic height sy (same states, same dots)
+  // the schematic: a clean drawing; dots only for rendered states, on their curves
+  for (const ln of DATA.schematic.lines) traces.push({ x: ln.x, y: ln.y, xaxis: "x", yaxis: "y",
+    type: "scatter", mode: "lines", hoverinfo: "skip", showlegend: false,
+    line: { color: ln.color, width: ln.width * 0.9, dash: ln.dash } });
+  const folds = DATA.schematic.marks.filter(m => m.kind === "fold");
+  const bps = DATA.schematic.marks.filter(m => m.kind === "bp");
+  traces.push({ x: folds.map(m => m.x), y: folds.map(m => m.y), xaxis: "x", yaxis: "y", mode: "markers",
+    hoverinfo: "skip", showlegend: false, marker: { symbol: "diamond", size: 9, color: "#000" } });
+  traces.push({ x: bps.map(m => m.x), y: bps.map(m => m.y), xaxis: "x", yaxis: "y", mode: "markers",
+    hoverinfo: "skip", showlegend: false,
+    marker: { size: 7, color: "#fff", line: { color: bps.map(m => m.color), width: 1.4 } } });
   DATA.curves.forEach((c, k) => {
-    traces.push({ x: c.x, y: c.sy, xaxis: "x", yaxis: "y", type: "scatter", mode: "lines+markers",
-      showlegend: false, legendgroup: SHORT(c.group), customdata: c.x.map((_, i) => [k, i]),
-      line: { color: c.color, width: c.kind === "minimum" ? 2.4 : 1.6, dash: c.dash },
-      marker: { size: c.render.map(dotSize), color: c.render.map(r => dotFill(r, c.color)),
+    const idx = c.render.map((r, i) => (r ? i : -1)).filter(i => i >= 0);
+    if (!idx.length) return;
+    traces.push({ x: idx.map(i => c.x[i]), y: idx.map(i => c.sy[i]), customdata: idx.map(i => [k, i]),
+      xaxis: "x", yaxis: "y", type: "scatter", mode: "markers", showlegend: false, legendgroup: SHORT(c.group),
+      marker: { size: idx.map(i => dotSize(c.render[i])), color: idx.map(i => dotFill(c.render[i], c.color)),
         line: { color: c.color, width: 1 } },
       hovertemplate: "%{x:.2f} %<extra></extra>" });
   });
-  const mn = DATA.curves.find(c => c.kind === "minimum");
-  const xs = mn.x.slice().sort((a, b) => a - b);
-  traces.push({ x: [xs[0], xs[xs.length - 1]], y: [1, 1], xaxis: "x", yaxis: "y", mode: "markers",
-    hoverinfo: "skip", showlegend: false, marker: { symbol: "diamond", size: 9, color: "#000" } });
   DATA.curves.forEach((c, k) => {
     const name = SHORT(c.group), first = !shown.has(name);
     shown.add(name);
@@ -136,7 +143,7 @@ function draw() {
   });
   for (const ya of ["y", "y2", "y3"]) traces.push({ x: [], y: [], xaxis: "x", yaxis: ya, mode: "markers",
     hoverinfo: "skip", showlegend: false, marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
-  const sy = DATA.curves.flatMap(c => c.sy);
+  const sy = DATA.schematic.lines.flatMap(l => l.y);
   const ax = { zeroline: false, gridcolor: "#efefef", linecolor: "#d0d0d0", ticks: "outside", tickcolor: "#d0d0d0" };
   const layout = {
     margin: { l: 58, r: 12, t: 12, b: 44 }, hovermode: "closest", dragmode: "zoom",

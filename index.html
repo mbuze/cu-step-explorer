@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Cu step</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f1f1f; --muted: #8a8a8a; --line: #e4e4e4; --accent: #d62728;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  #gate { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #gate input { width: 220px; padding: 10px 12px; font-size: 16px; border: 1px solid var(--line);
+    border-radius: 6px; outline: none; text-align: center; letter-spacing: 0.1em; }
+  #gate input:focus { border-color: #999; }
+  #gate.bad input { border-color: var(--accent); animation: shake 0.3s; }
+  @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+  #app { display: none; height: 100%; }
+  #app.on { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  #plots { height: 100%; min-height: 0; }
+  #side { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  #views { display: flex; gap: 6px; padding: 12px 14px 8px; }
+  #views button { border: 1px solid var(--line); background: #fff; color: var(--fg); border-radius: 5px;
+    padding: 5px 12px; font: inherit; cursor: pointer; }
+  #views button.on { border-color: #333; }
+  #views .sp { flex: 1; }
+  #frame { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px; }
+  #frame img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #frame .empty { color: var(--muted); font-size: 22px; }
+  #info { padding: 6px 14px 14px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 2.2em; }
+  #info b { color: var(--fg); font-weight: 600; }
+  @media (max-width: 900px) {
+    #app.on { grid-template-columns: 1fr; grid-template-rows: 62vh auto; height: auto; }
+    #side { border-left: 0; border-top: 1px solid var(--line); min-height: 60vh; }
+  }
+</style>
+</head>
+<body>
+<form id="gate" autocomplete="off"><input id="pw" type="password" autofocus aria-label="password"></form>
+<div id="app">
+  <div id="plots"></div>
+  <div id="side">
+    <div id="views">
+      <button data-v="top">top</button>
+      <button data-v="persp" class="on">3D</button>
+      <button data-v="plane">plane</button>
+      <span class="sp"></span>
+      <button id="prev" title="←">‹</button>
+      <button id="next" title="→">›</button>
+    </div>
+    <div id="frame"><span class="empty">·</span></div>
+    <div id="info"></div>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+<script>
+"use strict";
+const SALT = "VFbOZy0SDDJK1KBI4ftgXQ==", ITER = 600000;
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let KEY = null, DATA = null;
+const cache = new Map();
+
+async function deriveKey(pw) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(SALT), iterations: ITER, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+}
+async function decrypt(url) {
+  const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  return crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, KEY, buf.slice(12));
+}
+
+// deep links: #c=<curve id>&i=<point>&v=<view> (selection), #key=… unlocks
+const HASH = new URLSearchParams(location.hash.slice(1));
+async function unlock(pw) {
+  const gate = document.getElementById("gate");
+  gate.classList.remove("bad");
+  try {
+    KEY = await deriveKey(pw);
+    DATA = JSON.parse(new TextDecoder().decode(await decrypt("d/data.bin")));
+  } catch (err) {
+    void gate.offsetWidth; gate.classList.add("bad"); return;
+  }
+  gate.remove();
+  document.getElementById("app").classList.add("on");
+  draw();
+  if (HASH.get("v")) setView(HASH.get("v"));
+  const c = DATA.curves.findIndex(x => x.id === HASH.get("c"));
+  if (c >= 0) select(c, +HASH.get("i") || 0);
+}
+document.getElementById("gate").addEventListener("submit", e => {
+  e.preventDefault();
+  unlock(document.getElementById("pw").value);
+});
+if (HASH.get("key")) unlock(HASH.get("key"));
+
+// ---- plots ---------------------------------------------------------------
+let view = "persp", sel = null;   // sel = {c: curve index, i: point index}
+const SHORT = g => g.replace("straight tension saddle", "straight").replace("straight saddle", "straight")
+  .replace(", single nucleus", "").replace(", tension nucleus", "").replace(", tension", "")
+  .replace(", from its 2nd crossing", " ′").replace(", from its low crossing", " ′")
+  .replace(" (8-period cell)", "").replace(" (10-period cell)", "").replace(" (20-period cell)", "")
+  .replace(" (13-period cell)", "").replace(", 2nd family", " ″").replace(" (tension)", "")
+  .replace(/ /g, "");
+
+function draw() {
+  const traces = [], shown = new Set();
+  for (const ln of DATA.schematic.lines) {
+    const t = { x: ln.x, y: ln.y, xaxis: "x", yaxis: "y", type: "scatter", hoverinfo: "skip", showlegend: false,
+      mode: ln.marker ? (ln.x.length > 1 ? "lines+markers" : "markers") : "lines",
+      line: { color: ln.color, width: ln.width * 0.9, dash: ln.dash } };
+    if (ln.marker) t.marker = { symbol: ln.marker === "D" ? "diamond" : "circle", size: ln.marker === "D" ? 8 : 6,
+      color: ln.face === "#ffffff" ? "#ffffff" : ln.color, line: { color: ln.color, width: 1.2 } };
+    traces.push(t);
+  }
+  DATA.curves.forEach((c, k) => {
+    const name = SHORT(c.group), first = !shown.has(name);
+    shown.add(name);
+    const common = { x: c.x, type: "scatter", mode: "lines+markers", legendgroup: name, name,
+      line: { color: c.color, width: c.id === "minimum" ? 2.4 : 1.6, dash: c.dash },
+      marker: { size: c.render.map(r => (r ? 5 : 0)), color: c.color },
+      customdata: c.x.map((_, i) => [k, i]),
+      hovertemplate: "%{x:.2f} %<br>%{y:.3g} eV<extra></extra>" };
+    traces.push({ ...common, y: c.barrier, xaxis: "x", yaxis: "y2", showlegend: first });
+    if (c.id !== "minimum") traces.push({ ...common, y: c.rel, xaxis: "x", yaxis: "y3", showlegend: false });
+  });
+  traces.push({ x: [], y: [], xaxis: "x", yaxis: "y2", mode: "markers", hoverinfo: "skip", showlegend: false,
+    marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
+  traces.push({ x: [], y: [], xaxis: "x", yaxis: "y3", mode: "markers", hoverinfo: "skip", showlegend: false,
+    marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
+  const ax = { zeroline: false, gridcolor: "#efefef", linecolor: "#d0d0d0", ticks: "outside", tickcolor: "#d0d0d0" };
+  const layout = {
+    margin: { l: 58, r: 12, t: 12, b: 44 }, hovermode: "closest", dragmode: "zoom",
+    paper_bgcolor: "#fff", plot_bgcolor: "#fff", font: { size: 12, color: "#333" },
+    legend: { orientation: "h", x: 0, y: 1.0, yanchor: "bottom", font: { size: 11 }, itemclick: "toggle" },
+    grid: { rows: 3, columns: 1, roworder: "top to bottom" },
+    xaxis: { ...ax, title: { text: "ε (%)" }, range: [-5.8, 5.9], anchor: "y3" },
+    yaxis: { ...ax, domain: [0.70, 1.0], showticklabels: false, range: DATA.schematic.ylim, fixedrange: true },
+    yaxis2: { ...ax, domain: [0.36, 0.66], title: { text: "ΔE (eV)" }, range: [-1, 32] },
+    yaxis3: { ...ax, domain: [0.0, 0.32], title: { text: "E − E<sub>s</sub> (eV)" }, range: [-10, 16] },
+  };
+  Plotly.newPlot("plots", traces, layout, { responsive: true, displaylogo: false,
+    modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d", "toImage"] });
+  document.getElementById("plots").on("plotly_click", ev => {
+    const p = ev.points.find(q => q.customdata);
+    if (p) select(p.customdata[0], p.customdata[1]);
+  });
+}
+
+// ---- selection and images -----------------------------------------------
+function nearestRender(c, i) {
+  const r = DATA.curves[c].render;
+  for (let d = 0; d < r.length; d++) {
+    if (r[i - d]) return i - d;
+    if (r[i + d]) return i + d;
+  }
+  return null;
+}
+async function image(id, v) {
+  const key = id + "|" + v;
+  if (!cache.has(key)) {
+    const file = DATA.files[key];
+    cache.set(key, file ? decrypt("d/" + file).then(b => URL.createObjectURL(new Blob([b], { type: "image/jpeg" }))) : Promise.resolve(null));
+  }
+  return cache.get(key);
+}
+async function select(c, i) {
+  const j = nearestRender(c, i);
+  if (j === null) return;
+  sel = { c, i: j };
+  const cu = DATA.curves[c], id = cu.render[j];
+  history.replaceState(null, "", `#c=${cu.id}&i=${j}&v=${view}`);
+  const n = document.getElementById("plots").data.length;
+  Plotly.restyle("plots", { x: [[cu.x[j]], [cu.x[j]]], y: [[cu.barrier[j]], [cu.rel[j]]] }, [n - 2, n - 1]);
+  const f = v => (v === null || v === undefined ? "–" : v.toFixed(2));
+  document.getElementById("info").innerHTML =
+    `<b style="color:${cu.color}">${SHORT(cu.group)}</b> &nbsp; ε ${cu.x[j].toFixed(2)} % &nbsp; ΔE ${f(cu.barrier[j])} eV`;
+  const url = await image(id, view);
+  if (sel.c === c && sel.i === j) {
+    document.getElementById("frame").innerHTML = url ? `<img alt="" src="${url}">` : '<span class="empty">·</span>';
+  }
+  // warm the cache: neighbours along the curve, other views here
+  const r = cu.render;
+  for (const k of [j - 1, j + 1]) { const m = k >= 0 && k < r.length ? nearestStep(c, j, Math.sign(k - j)) : null; if (m !== null) image(r[m], view); }
+  for (const v of ["top", "persp", "plane"]) image(id, v);
+}
+function nearestStep(c, j, dir) {
+  const r = DATA.curves[c].render;
+  for (let k = j + dir; k >= 0 && k < r.length; k += dir) if (r[k]) return k;
+  return null;
+}
+function step(dir) {
+  if (!sel) return;
+  const k = nearestStep(sel.c, sel.i, dir);
+  if (k !== null) select(sel.c, k);
+}
+document.getElementById("prev").onclick = () => step(-1);
+document.getElementById("next").onclick = () => step(1);
+document.addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft") step(-1);
+  if (e.key === "ArrowRight") step(1);
+});
+function setView(v) {
+  if (!["top", "persp", "plane"].includes(v)) return;
+  view = v;
+  document.querySelectorAll("#views button[data-v]").forEach(x => x.classList.toggle("on", x.dataset.v === v));
+  if (sel) select(sel.c, sel.i);
+}
+document.querySelectorAll("#views button[data-v]").forEach(b => b.onclick = () => setView(b.dataset.v));
+</script>
+</body>
+</html>

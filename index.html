@@ -215,19 +215,28 @@ async function select(c, i, playing = false) {
   for (const k of [j - 1, j + 1]) { const m = k >= 0 && k < r.length ? nearestStep(c, j, Math.sign(k - j)) : null; if (m !== null) image(r[m], view); }
   for (const v of ["top", "persp", "plane"]) image(id, v);
   if (playing) {
-    const a = nearestStep(c, j, dir), b = a === null ? null : nearestStep(c, a, dir);
-    for (const q of [a, b]) if (q !== null) image(r[q], view);
+    const a = chainStep(c, j, dir), b = a === null ? null : chainStep(a[0], a[1], dir);
+    for (const q of [a, b]) if (q !== null) image(DATA.curves[q[0]].render[q[1]], view);
   }
+}
+// next rendered state along the whole connected branch (chain), as [curve, point]
+function chainStep(c, j, dir) {
+  const n = DATA.curves[c].chain[j], seq = DATA.chains[n];
+  for (let q = DATA.curves[c].pos[j] + dir; q >= 0 && q < seq.length; q += dir) {
+    const [k, i] = seq[q];
+    if (HAS(DATA.curves[k].render[i])) return [k, i];
+  }
+  return null;
 }
 function nearestStep(c, j, dir) {
   const r = DATA.curves[c].render;
   for (let k = j + dir; k >= 0 && k < r.length; k += dir) if (HAS(r[k])) return k;
   return null;
 }
-function step(dir) {
+function step(d) {
   if (!sel) return;
-  const k = nearestStep(sel.c, sel.i, dir);
-  if (k !== null) select(sel.c, k);
+  const nx = chainStep(sel.c, sel.i, d);
+  if (nx !== null) select(nx[0], nx[1]);
 }
 // play: back and forth through the rendered states of the selected curve only
 let timer = null, dir = 1;
@@ -238,9 +247,9 @@ function stopPlay() {
 }
 function playTick() {
   if (!sel) return stopPlay();
-  let k = nearestStep(sel.c, sel.i, dir);
-  if (k === null) { dir = -dir; k = nearestStep(sel.c, sel.i, dir); }
-  if (k !== null) select(sel.c, k, true);
+  let nx = chainStep(sel.c, sel.i, dir);
+  if (nx === null) { dir = -dir; nx = chainStep(sel.c, sel.i, dir); }
+  if (nx !== null) select(nx[0], nx[1], true);
 }
 document.getElementById("play").onclick = () => {
   if (timer) return stopPlay();

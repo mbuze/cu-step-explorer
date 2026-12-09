@@ -48,6 +48,7 @@
       <button data-v="persp" class="on">3D</button>
       <button data-v="plane">plane</button>
       <span class="sp"></span>
+      <button id="play" title="play">▶</button>
       <button id="prev" title="←">‹</button>
       <button id="next" title="→">›</button>
     </div>
@@ -108,25 +109,47 @@ const SHORT = g => g.replace("straight tension saddle", "straight").replace("str
 
 function draw() {
   const traces = [], shown = new Set();
-  for (const ln of DATA.schematic.lines) {
-    const t = { x: ln.x, y: ln.y, xaxis: "x", yaxis: "y", type: "scatter", hoverinfo: "skip", showlegend: false,
+  SCHEM = linkSchematic();
+  DATA.schematic.lines.forEach((ln, li) => {
+    const linked = !ln.marker && SCHEM[li].length > 0;
+    const t = { x: ln.x, y: ln.y, xaxis: "x", yaxis: "y", type: "scatter", showlegend: false,
+      hoverinfo: linked ? "none" : "skip", customdata: linked ? ln.x.map(() => ["s", li]) : undefined,
       mode: ln.marker ? (ln.x.length > 1 ? "lines+markers" : "markers") : "lines",
       line: { color: ln.color, width: ln.width * 0.9, dash: ln.dash } };
+    if (!linked) delete t.customdata;
     if (ln.marker) t.marker = { symbol: ln.marker === "D" ? "diamond" : "circle", size: ln.marker === "D" ? 8 : 6,
       color: ln.face === "#ffffff" ? "#ffffff" : ln.color, line: { color: ln.color, width: 1.2 } };
     traces.push(t);
-  }
+  });
+  DATA.curves.forEach((c, k) => {
+    if (!SCHEM.some(v => v.includes(k))) return;
+    const xs = [], ys = [], cd = [];
+    c.render.forEach((r, i) => {
+      if (!r) return;
+      const y = schematicY(k, c.x[i]);
+      if (y === null) return;
+      xs.push(c.x[i]); ys.push(y); cd.push([k, i]);
+    });
+    const rs = cd.map(([, i]) => c.render[i]);
+    if (xs.length) traces.push({ x: xs, y: ys, customdata: cd, xaxis: "x", yaxis: "y", type: "scatter",
+      mode: "markers", showlegend: false, legendgroup: SHORT(c.group),
+      marker: { size: rs.map(dotSize), color: rs.map(r => dotFill(r, c.color)), line: { color: c.color, width: 1 } },
+      hovertemplate: "%{x:.2f} %<extra></extra>" });
+  });
   DATA.curves.forEach((c, k) => {
     const name = SHORT(c.group), first = !shown.has(name);
     shown.add(name);
     const common = { x: c.x, type: "scatter", mode: "lines+markers", legendgroup: name, name,
       line: { color: c.color, width: c.id === "minimum" ? 2.4 : 1.6, dash: c.dash },
-      marker: { size: c.render.map(r => (r ? 5 : 0)), color: c.color },
+      marker: { size: c.render.map(dotSize), color: c.render.map(r => dotFill(r, c.color)),
+        line: { color: c.color, width: 1 } },
       customdata: c.x.map((_, i) => [k, i]),
       hovertemplate: "%{x:.2f} %<br>%{y:.3g} eV<extra></extra>" };
     traces.push({ ...common, y: c.barrier, xaxis: "x", yaxis: "y2", showlegend: first });
     if (c.id !== "minimum") traces.push({ ...common, y: c.rel, xaxis: "x", yaxis: "y3", showlegend: false });
   });
+  traces.push({ x: [], y: [], xaxis: "x", yaxis: "y", mode: "markers", hoverinfo: "skip", showlegend: false,
+    marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
   traces.push({ x: [], y: [], xaxis: "x", yaxis: "y2", mode: "markers", hoverinfo: "skip", showlegend: false,
     marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
   traces.push({ x: [], y: [], xaxis: "x", yaxis: "y3", mode: "markers", hoverinfo: "skip", showlegend: false,
@@ -146,16 +169,72 @@ function draw() {
     modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d", "toImage"] });
   document.getElementById("plots").on("plotly_click", ev => {
     const p = ev.points.find(q => q.customdata);
-    if (p) select(p.customdata[0], p.customdata[1]);
+    if (!p) return;
+    stopPlay();
+    if (p.customdata[0] === "s") schematicClick(p.customdata[1], p.x);
+    else select(p.customdata[0], p.customdata[1]);
   });
+}
+
+const HAS = id => !!(id && DATA.files[id + "|persp"]);
+// filled dot: image there; hollow: planned, not rendered yet
+const dotSize = r => (HAS(r) ? 6.5 : r ? 4 : 0);
+const dotFill = (r, col) => (HAS(r) ? col : "#ffffff");
+
+// ---- schematic ↔ computed curves ------------------------------------------
+// A schematic line stands for the computed curves of the same colour on the
+// same side of zero strain; the grey dashed lines for the straight saddles,
+// the black line for the minimum.
+let SCHEM = [];
+const median = a => { const b = a.filter(v => v !== null).sort((p, q) => p - q); return b[Math.floor(b.length / 2)]; };
+function linkSchematic() {
+  return DATA.schematic.lines.map(ln => {
+    const side = Math.sign(median(ln.x));
+    const out = [];
+    DATA.curves.forEach((c, k) => {
+      const cside = Math.sign(median(c.x));
+      if (ln.color === "#000000" && ln.dash === "solid") { if (c.id === "minimum") out.push(k); return; }
+      if (ln.dash === "dash") { if (c.dash === "dash" && cside === side) out.push(k); return; }
+      if (c.color.toLowerCase() === ln.color.toLowerCase() && cside === side && c.dash !== "dash") out.push(k);
+    });
+    return out;
+  });
+}
+function schematicClick(li, x) {
+  let best = null;
+  for (const k of SCHEM[li]) {
+    DATA.curves[k].render.forEach((r, i) => {
+      if (!HAS(r)) return;
+      const d = Math.abs(DATA.curves[k].x[i] - x);
+      if (!best || d < best.d) best = { k, i, d };
+    });
+  }
+  if (best) select(best.k, best.i);
+}
+function schematicY(c, x) {
+  // y of the selected state on its schematic line: interpolate the first
+  // segment of a linked line that brackets x
+  let best = null;
+  DATA.schematic.lines.forEach((ln, li) => {
+    if (!SCHEM[li] || !SCHEM[li].includes(c) || ln.marker) return;
+    for (let q = 0; q + 1 < ln.x.length; q++) {
+      const a = ln.x[q], b = ln.x[q + 1];
+      if ((a - x) * (b - x) <= 0 && a !== b) {
+        const y = ln.y[q] + (ln.y[q + 1] - ln.y[q]) * (x - a) / (b - a);
+        if (best === null || y > best) best = y;  // the upper branch where a line folds
+        return;
+      }
+    }
+  });
+  return best;
 }
 
 // ---- selection and images -----------------------------------------------
 function nearestRender(c, i) {
   const r = DATA.curves[c].render;
   for (let d = 0; d < r.length; d++) {
-    if (r[i - d]) return i - d;
-    if (r[i + d]) return i + d;
+    if (HAS(r[i - d])) return i - d;
+    if (HAS(r[i + d])) return i + d;
   }
   return null;
 }
@@ -167,14 +246,16 @@ async function image(id, v) {
   }
   return cache.get(key);
 }
-async function select(c, i) {
+async function select(c, i, playing = false) {
   const j = nearestRender(c, i);
   if (j === null) return;
   sel = { c, i: j };
   const cu = DATA.curves[c], id = cu.render[j];
   history.replaceState(null, "", `#c=${cu.id}&i=${j}&v=${view}`);
   const n = document.getElementById("plots").data.length;
-  Plotly.restyle("plots", { x: [[cu.x[j]], [cu.x[j]]], y: [[cu.barrier[j]], [cu.rel[j]]] }, [n - 2, n - 1]);
+  const ys = schematicY(c, cu.x[j]);
+  Plotly.restyle("plots", { x: [ys === null ? [] : [cu.x[j]], [cu.x[j]], [cu.x[j]]],
+    y: [ys === null ? [] : [ys], [cu.barrier[j]], [cu.rel[j]]] }, [n - 3, n - 2, n - 1]);
   const f = v => (v === null || v === undefined ? "–" : v.toFixed(2));
   document.getElementById("info").innerHTML =
     `<b style="color:${cu.color}">${SHORT(cu.group)}</b> &nbsp; ε ${cu.x[j].toFixed(2)} % &nbsp; ΔE ${f(cu.barrier[j])} eV`;
@@ -186,10 +267,14 @@ async function select(c, i) {
   const r = cu.render;
   for (const k of [j - 1, j + 1]) { const m = k >= 0 && k < r.length ? nearestStep(c, j, Math.sign(k - j)) : null; if (m !== null) image(r[m], view); }
   for (const v of ["top", "persp", "plane"]) image(id, v);
+  if (playing) {
+    const a = nearestStep(c, j, dir), b = a === null ? null : nearestStep(c, a, dir);
+    for (const q of [a, b]) if (q !== null) image(r[q], view);
+  }
 }
 function nearestStep(c, j, dir) {
   const r = DATA.curves[c].render;
-  for (let k = j + dir; k >= 0 && k < r.length; k += dir) if (r[k]) return k;
+  for (let k = j + dir; k >= 0 && k < r.length; k += dir) if (HAS(r[k])) return k;
   return null;
 }
 function step(dir) {
@@ -197,11 +282,31 @@ function step(dir) {
   const k = nearestStep(sel.c, sel.i, dir);
   if (k !== null) select(sel.c, k);
 }
-document.getElementById("prev").onclick = () => step(-1);
-document.getElementById("next").onclick = () => step(1);
+// play: back and forth through the rendered states of the selected curve only
+let timer = null, dir = 1;
+function stopPlay() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  document.getElementById("play").textContent = "▶";
+}
+function playTick() {
+  if (!sel) return stopPlay();
+  let k = nearestStep(sel.c, sel.i, dir);
+  if (k === null) { dir = -dir; k = nearestStep(sel.c, sel.i, dir); }
+  if (k !== null) select(sel.c, k, true);
+}
+document.getElementById("play").onclick = () => {
+  if (timer) return stopPlay();
+  if (!sel) return;
+  document.getElementById("play").textContent = "❚❚";
+  timer = setInterval(playTick, 900);
+};
+document.getElementById("prev").onclick = () => { stopPlay(); step(-1); };
+document.getElementById("next").onclick = () => { stopPlay(); step(1); };
 document.addEventListener("keydown", e => {
-  if (e.key === "ArrowLeft") step(-1);
-  if (e.key === "ArrowRight") step(1);
+  if (e.key === "ArrowLeft") { stopPlay(); step(-1); }
+  if (e.key === "ArrowRight") { stopPlay(); step(1); }
+  if (e.key === " " && sel) { e.preventDefault(); document.getElementById("play").click(); }
 });
 function setView(v) {
   if (!["top", "persp", "plane"].includes(v)) return;

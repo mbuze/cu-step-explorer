@@ -204,7 +204,8 @@ async function select(c, i, playing = false) {
   const f = v => (v === null || v === undefined ? "–" : v.toFixed(2));
   document.getElementById("info").innerHTML =
     `<b style="color:${cu.color}">${SHORT(cu.group)}</b> &nbsp; ε ${cu.x[j].toFixed(2)} % &nbsp; ΔE ${f(cu.barrier[j])} eV` +
-    (cu.ix && cu.ix[j] !== null && cu.ix[j] !== undefined ? ` &nbsp; index ${cu.ixn[j] ? "≈" : ""}${cu.ix[j]}` : "");
+    (cu.ix && cu.ix[j] !== null && cu.ix[j] !== undefined
+      ? ` &nbsp; index ${cu.ix[j]}${cu.ixn[j] ? ` (+${cu.ixn[j]} soft)` : ""}` : "");
   const url = await image(id, view);
   if (sel.c === c && sel.i === j) {
     document.getElementById("frame").innerHTML = url ? `<img alt="" src="${url}">` : '<span class="empty">·</span>';

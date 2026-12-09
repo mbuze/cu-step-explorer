@@ -120,6 +120,10 @@ function draw() {
   traces.push({ x: bps.map(m => m.x), y: bps.map(m => m.y), xaxis: "x", yaxis: "y", mode: "markers",
     hoverinfo: "skip", showlegend: false,
     marker: { size: 7, color: "#fff", line: { color: bps.map(m => m.color), width: 1.4 } } });
+  const L = DATA.schematic.labels || [];
+  traces.push({ x: L.map(l => l.x), y: L.map(l => l.y), text: L.map(l => l.t), xaxis: "x", yaxis: "y",
+    mode: "text", hoverinfo: "skip", showlegend: false,
+    textfont: { size: 10, color: L.map(l => l.color === "#777777" ? "#777777" : "#555555") } });
   DATA.curves.forEach((c, k) => {
     const idx = c.render.map((r, i) => (r ? i : -1)).filter(i => i >= 0);
     if (!idx.length) return;
@@ -199,7 +203,8 @@ async function select(c, i, playing = false) {
     y: [[cu.sy[j]], one(cu.barrier[j]), one(cu.rel[j])] }, [n - 3, n - 2, n - 1]);
   const f = v => (v === null || v === undefined ? "–" : v.toFixed(2));
   document.getElementById("info").innerHTML =
-    `<b style="color:${cu.color}">${SHORT(cu.group)}</b> &nbsp; ε ${cu.x[j].toFixed(2)} % &nbsp; ΔE ${f(cu.barrier[j])} eV`;
+    `<b style="color:${cu.color}">${SHORT(cu.group)}</b> &nbsp; ε ${cu.x[j].toFixed(2)} % &nbsp; ΔE ${f(cu.barrier[j])} eV` +
+    (cu.ix && cu.ix[j] !== null && cu.ix[j] !== undefined ? ` &nbsp; index ${cu.ixn[j] ? "≈" : ""}${cu.ix[j]}` : "");
   const url = await image(id, view);
   if (sel.c === c && sel.i === j) {
     document.getElementById("frame").innerHTML = url ? `<img alt="" src="${url}">` : '<span class="empty">·</span>';

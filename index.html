@@ -70,7 +70,7 @@ async function deriveKey(pw) {
     base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
 }
 async function decrypt(url) {
-  const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const buf = new Uint8Array(await (await fetch(url, { cache: url.endsWith("data.bin") ? "no-store" : "default" })).arrayBuffer());
   return crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, KEY, buf.slice(12));
 }
 
@@ -109,59 +109,42 @@ const SHORT = g => g.replace("straight tension saddle", "straight").replace("str
 
 function draw() {
   const traces = [], shown = new Set();
-  SCHEM = linkSchematic();
-  DATA.schematic.lines.forEach((ln, li) => {
-    const linked = !ln.marker && SCHEM[li].length > 0;
-    const t = { x: ln.x, y: ln.y, xaxis: "x", yaxis: "y", type: "scatter", showlegend: false,
-      hoverinfo: linked ? "none" : "skip", customdata: linked ? ln.x.map(() => ["s", li]) : undefined,
-      mode: ln.marker ? (ln.x.length > 1 ? "lines+markers" : "markers") : "lines",
-      line: { color: ln.color, width: ln.width * 0.9, dash: ln.dash } };
-    if (!linked) delete t.customdata;
-    if (ln.marker) t.marker = { symbol: ln.marker === "D" ? "diamond" : "circle", size: ln.marker === "D" ? 8 : 6,
-      color: ln.face === "#ffffff" ? "#ffffff" : ln.color, line: { color: ln.color, width: 1.2 } };
-    traces.push(t);
-  });
+  // the schematic: every computed curve at its schematic height sy (same states, same dots)
   DATA.curves.forEach((c, k) => {
-    if (!SCHEM.some(v => v.includes(k))) return;
-    const xs = [], ys = [], cd = [];
-    c.render.forEach((r, i) => {
-      if (!r) return;
-      const y = schematicY(k, c.x[i]);
-      if (y === null) return;
-      xs.push(c.x[i]); ys.push(y); cd.push([k, i]);
-    });
-    const rs = cd.map(([, i]) => c.render[i]);
-    if (xs.length) traces.push({ x: xs, y: ys, customdata: cd, xaxis: "x", yaxis: "y", type: "scatter",
-      mode: "markers", showlegend: false, legendgroup: SHORT(c.group),
-      marker: { size: rs.map(dotSize), color: rs.map(r => dotFill(r, c.color)), line: { color: c.color, width: 1 } },
+    traces.push({ x: c.x, y: c.sy, xaxis: "x", yaxis: "y", type: "scatter", mode: "lines+markers",
+      showlegend: false, legendgroup: SHORT(c.group), customdata: c.x.map((_, i) => [k, i]),
+      line: { color: c.color, width: c.kind === "minimum" ? 2.4 : 1.6, dash: c.dash },
+      marker: { size: c.render.map(dotSize), color: c.render.map(r => dotFill(r, c.color)),
+        line: { color: c.color, width: 1 } },
       hovertemplate: "%{x:.2f} %<extra></extra>" });
   });
+  const mn = DATA.curves.find(c => c.kind === "minimum");
+  const xs = mn.x.slice().sort((a, b) => a - b);
+  traces.push({ x: [xs[0], xs[xs.length - 1]], y: [1, 1], xaxis: "x", yaxis: "y", mode: "markers",
+    hoverinfo: "skip", showlegend: false, marker: { symbol: "diamond", size: 9, color: "#000" } });
   DATA.curves.forEach((c, k) => {
     const name = SHORT(c.group), first = !shown.has(name);
     shown.add(name);
     const common = { x: c.x, type: "scatter", mode: "lines+markers", legendgroup: name, name,
-      line: { color: c.color, width: c.id === "minimum" ? 2.4 : 1.6, dash: c.dash },
+      line: { color: c.color, width: c.kind === "minimum" ? 2.4 : 1.6, dash: c.dash },
       marker: { size: c.render.map(dotSize), color: c.render.map(r => dotFill(r, c.color)),
         line: { color: c.color, width: 1 } },
       customdata: c.x.map((_, i) => [k, i]),
       hovertemplate: "%{x:.2f} %<br>%{y:.3g} eV<extra></extra>" };
     traces.push({ ...common, y: c.barrier, xaxis: "x", yaxis: "y2", showlegend: first });
-    if (c.id !== "minimum") traces.push({ ...common, y: c.rel, xaxis: "x", yaxis: "y3", showlegend: false });
+    if (c.kind !== "minimum") traces.push({ ...common, y: c.rel, xaxis: "x", yaxis: "y3", showlegend: false });
   });
-  traces.push({ x: [], y: [], xaxis: "x", yaxis: "y", mode: "markers", hoverinfo: "skip", showlegend: false,
-    marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
-  traces.push({ x: [], y: [], xaxis: "x", yaxis: "y2", mode: "markers", hoverinfo: "skip", showlegend: false,
-    marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
-  traces.push({ x: [], y: [], xaxis: "x", yaxis: "y3", mode: "markers", hoverinfo: "skip", showlegend: false,
-    marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
+  for (const ya of ["y", "y2", "y3"]) traces.push({ x: [], y: [], xaxis: "x", yaxis: ya, mode: "markers",
+    hoverinfo: "skip", showlegend: false, marker: { size: 13, color: "rgba(0,0,0,0)", line: { color: "#111", width: 2 } } });
+  const sy = DATA.curves.flatMap(c => c.sy);
   const ax = { zeroline: false, gridcolor: "#efefef", linecolor: "#d0d0d0", ticks: "outside", tickcolor: "#d0d0d0" };
   const layout = {
     margin: { l: 58, r: 12, t: 12, b: 44 }, hovermode: "closest", dragmode: "zoom",
     paper_bgcolor: "#fff", plot_bgcolor: "#fff", font: { size: 12, color: "#333" },
     legend: { orientation: "h", x: 0, y: 1.0, yanchor: "bottom", font: { size: 11 }, itemclick: "toggle" },
-    grid: { rows: 3, columns: 1, roworder: "top to bottom" },
     xaxis: { ...ax, title: { text: "ε (%)" }, range: [-5.8, 5.9], anchor: "y3" },
-    yaxis: { ...ax, domain: [0.70, 1.0], showticklabels: false, range: DATA.schematic.ylim, fixedrange: true },
+    yaxis: { ...ax, domain: [0.70, 1.0], showticklabels: false,
+      range: [Math.min(...sy) - 0.1, Math.min(Math.max(...sy), 6) + 0.1] },
     yaxis2: { ...ax, domain: [0.36, 0.66], title: { text: "ΔE (eV)" }, range: [-1, 32] },
     yaxis3: { ...ax, domain: [0.0, 0.32], title: { text: "E − E<sub>s</sub> (eV)" }, range: [-10, 16] },
   };
@@ -171,8 +154,7 @@ function draw() {
     const p = ev.points.find(q => q.customdata);
     if (!p) return;
     stopPlay();
-    if (p.customdata[0] === "s") schematicClick(p.customdata[1], p.x);
-    else select(p.customdata[0], p.customdata[1]);
+    select(p.customdata[0], p.customdata[1]);
   });
 }
 
@@ -180,54 +162,6 @@ const HAS = id => !!(id && DATA.files[id + "|persp"]);
 // filled dot: image there; hollow: planned, not rendered yet
 const dotSize = r => (HAS(r) ? 6.5 : r ? 4 : 0);
 const dotFill = (r, col) => (HAS(r) ? col : "#ffffff");
-
-// ---- schematic ↔ computed curves ------------------------------------------
-// A schematic line stands for the computed curves of the same colour on the
-// same side of zero strain; the grey dashed lines for the straight saddles,
-// the black line for the minimum.
-let SCHEM = [];
-const median = a => { const b = a.filter(v => v !== null).sort((p, q) => p - q); return b[Math.floor(b.length / 2)]; };
-function linkSchematic() {
-  return DATA.schematic.lines.map(ln => {
-    const side = Math.sign(median(ln.x));
-    const out = [];
-    DATA.curves.forEach((c, k) => {
-      const cside = Math.sign(median(c.x));
-      if (ln.color === "#000000" && ln.dash === "solid") { if (c.id === "minimum") out.push(k); return; }
-      if (ln.dash === "dash") { if (c.dash === "dash" && cside === side) out.push(k); return; }
-      if (c.color.toLowerCase() === ln.color.toLowerCase() && cside === side && c.dash !== "dash") out.push(k);
-    });
-    return out;
-  });
-}
-function schematicClick(li, x) {
-  let best = null;
-  for (const k of SCHEM[li]) {
-    DATA.curves[k].render.forEach((r, i) => {
-      if (!HAS(r)) return;
-      const d = Math.abs(DATA.curves[k].x[i] - x);
-      if (!best || d < best.d) best = { k, i, d };
-    });
-  }
-  if (best) select(best.k, best.i);
-}
-function schematicY(c, x) {
-  // y of the selected state on its schematic line: interpolate the first
-  // segment of a linked line that brackets x
-  let best = null;
-  DATA.schematic.lines.forEach((ln, li) => {
-    if (!SCHEM[li] || !SCHEM[li].includes(c) || ln.marker) return;
-    for (let q = 0; q + 1 < ln.x.length; q++) {
-      const a = ln.x[q], b = ln.x[q + 1];
-      if ((a - x) * (b - x) <= 0 && a !== b) {
-        const y = ln.y[q] + (ln.y[q + 1] - ln.y[q]) * (x - a) / (b - a);
-        if (best === null || y > best) best = y;  // the upper branch where a line folds
-        return;
-      }
-    }
-  });
-  return best;
-}
 
 // ---- selection and images -----------------------------------------------
 function nearestRender(c, i) {
@@ -253,9 +187,9 @@ async function select(c, i, playing = false) {
   const cu = DATA.curves[c], id = cu.render[j];
   history.replaceState(null, "", `#c=${cu.id}&i=${j}&v=${view}`);
   const n = document.getElementById("plots").data.length;
-  const ys = schematicY(c, cu.x[j]);
-  Plotly.restyle("plots", { x: [ys === null ? [] : [cu.x[j]], [cu.x[j]], [cu.x[j]]],
-    y: [ys === null ? [] : [ys], [cu.barrier[j]], [cu.rel[j]]] }, [n - 3, n - 2, n - 1]);
+  const one = v => (v === null || v === undefined ? [] : [v]);
+  Plotly.restyle("plots", { x: [[cu.x[j]], one(cu.barrier[j]) .length ? [cu.x[j]] : [], one(cu.rel[j]).length ? [cu.x[j]] : []],
+    y: [[cu.sy[j]], one(cu.barrier[j]), one(cu.rel[j])] }, [n - 3, n - 2, n - 1]);
   const f = v => (v === null || v === undefined ? "–" : v.toFixed(2));
   document.getElementById("info").innerHTML =
     `<b style="color:${cu.color}">${SHORT(cu.group)}</b> &nbsp; ε ${cu.x[j].toFixed(2)} % &nbsp; ΔE ${f(cu.barrier[j])} eV`;
